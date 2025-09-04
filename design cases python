@@ -1,0 +1,324 @@
+--------------- NIAID 9/4/25
+ I have a name list of 295 genes for an organism in txt format, and also a GFF3 annotation file for this organism in GFF3 format, I want to return all the annotations for those 295 genes from that GFF3 file, can you help to create the python code to perform the task in Jupyter notebook?
+
+  You want a Python script (for Jupyter notebook) that:
+Reads a text file containing your 295 gene names.
+Reads a GFF3 annotation file.
+Filters the GFF3 file to keep only annotations that match those genes.
+Outputs the matching GFF3 entries (to screen and/or file).
+
+  This script assumes:
+
+gene_list.txt has one gene per line.
+
+Gene IDs/names in your list match substrings in the attributes column of the GFF3 (e.g., ID=GENE123;Name=GENE123).
+
+If your gene list corresponds specifically to the Name= or ID= field inside attributes, we can refine the filtering to be exact match instead of substring search.
+
+  so I think that Gene IDs/names should match either Name= or Parent=transcript: field inside attributes. this is what I have for the gene names in the gene list file, DME_0000118801-mRNA-1 DME_0000255501-mRNA-1 DME_0000332401-mRNA-1 DME_0000470501-mRNA-1 DME_0000470601-mRNA-1 DME_0000494201-mRNA-1 when performing the search here, you don't need to include -mRNA-1 for each gene.
+
+  From your description:
+Your gene list has entries like DME_0000118801-mRNA-1.
+In the GFF3, the attributes column has things like:
+Name=DME_0000000101-mRNA-1
+Parent=transcript:DME_0000000101-mRNA-1
+But you want to match only the base gene ID part (e.g., DME_0000118801) and not worry about the -mRNA-1 suffix.
+
+So the plan is:
+
+Strip -mRNA-1 (or any -mRNA-*) from your gene list.
+Search for exact matches of those IDs inside the GFF3 attributes column (in either Name= or Parent=).
+Collect all annotation lines belonging to those genes.
+
+  yes, I do want to include the # Gene gene:... comment line from the GFF3 (that appears before each gene)
+
+  To include the # Gene gene:... comment lines, we’ll need to read the GFF3 file line-by-line instead of using only pandas.read_csv, because pandas ignores comment lines (#).
+    Here’s an updated version that:
+Reads your gene list, strips -mRNA-*.
+Parses the GFF3 line-by-line.
+Captures both annotation rows and # Gene gene: comment lines for your target genes.
+Writes them all to a new GFF3 file.
+
+  yes, I would like the output file to follow the order of IDs in the gene list file, and have the output in the same folder as my GFF3 input file automatically.
+
+  Improvements:
+
+Keeps gene order from your GW_ONLY_IDs.txt.
+
+Each gene block (comment + annotations) appears in your list order.
+
+Output is automatically written to the same folder as the GFF3 file.
+  ------------------------------------------------------------------------------------
+import re
+import os
+
+# ==== Step 1: Load and normalize gene list ====
+gene_list_file = r"C:\Users\zhiywang\OneDrive - Agilent Technologies\Desktop\eArray Design ongoing\SureSelect\2025\250904 NIAID Sasi\customer files\GW_ONLY_IDs.txt"
+
+with open(gene_list_file) as f:
+    raw_genes = [line.strip() for line in f if line.strip()]
+
+# Normalize: strip "-mRNA-#" suffix if present
+gene_ids = [re.sub(r"-mRNA-\d+$", "", g) for g in raw_genes]
+
+print(f"Loaded {len(gene_ids)} gene IDs (preserving input order)")
+
+# ==== Step 2: Prepare output file path ====
+gff_file = r"C:\Users\zhiywang\OneDrive - Agilent Technologies\Desktop\eArray Design ongoing\SureSelect\2025\250904 NIAID Sasi\customer files\Guineaworm\dracunculus_medinensis.PRJEB500.WBPS19.annotations.gff3"
+
+gff_dir = os.path.dirname(gff_file)
+output_file = os.path.join(gff_dir, "filtered_annotations_with_comments.gff3")
+
+# ==== Step 3: Index GFF3 lines by gene ID ====
+gene_to_lines = {gid: [] for gid in gene_ids}
+
+with open(gff_file) as f:
+    for line in f:
+        line = line.rstrip("\n")
+
+        # Capture "# Gene gene:..." comment lines
+        if line.startswith("# Gene gene:"):
+            gene_id = line.split("gene:")[1]
+            if gene_id in gene_to_lines:
+                gene_to_lines[gene_id].append(line)
+            continue
+
+        # Skip other comments
+        if line.startswith("#"):
+            continue
+
+        # Match annotation lines by Name=, Parent=gene:, or Parent=transcript:
+        for g in gene_to_lines:
+            if (f"Name={g}" in line or
+                f"Parent=gene:{g}" in line or
+                f"Parent=transcript:{g}" in line):
+                gene_to_lines[g].append(line)
+                break
+
+# ==== Step 4: Write output in the order of gene list ====
+with open(output_file, "w") as out:
+    for gid in gene_ids:
+        if gene_to_lines[gid]:
+            out.write("\n".join(gene_to_lines[gid]) + "\n")
+
+print(f"Saved filtered annotations to:\n{output_file}")
+-------------------------------------------------------------------
+
+  what I want now is to only return the column 3, column 4, column 5 for the rows that match "gene" in column 3, and add a column to paste in the content from # Gene gene:... comment line, can you help to write the python script to do that?
+
+  You want:
+Only the rows where column 3 == "gene".
+From those rows, keep columns 3, 4, 5 (type, start, end).
+Add a new column with the gene ID from the preceding # Gene gene:... line.
+That will give a nice compact table of gene intervals.
+
+  I’ll adjust the script so that:
+It reads your filtered_annotations_with_comments.gff3.
+Keeps only gene feature rows.
+Extracts columns 1, 3, 4, 5 (seqid, type, start, end).
+Adds the GeneID from the # Gene gene:... comment line.
+Saves the result as a CSV file in the same folder.
+
+  import pandas as pd
+import os
+
+# ==== Input file ====
+filtered_file = r"C:\Users\zhiywang\OneDrive - Agilent Technologies\Desktop\eArray Design ongoing\SureSelect\2025\250904 NIAID Sasi\processing customer files\filtered_annotations_with_comments.gff3"
+
+# ==== Output file (CSV, same folder) ====
+output_file = os.path.join(
+    os.path.dirname(filtered_file),
+    "filtered_gene_table.csv"
+)
+
+# ==== Collect gene rows ====
+rows = []
+current_gene_id = None
+
+with open(filtered_file) as f:
+    for line in f:
+        line = line.strip()
+        if not line:
+            continue
+        
+        # Detect the "# Gene gene:..." line
+        if line.startswith("# Gene gene:"):
+            current_gene_id = line.split("gene:")[1]
+            continue
+
+        # Split annotation lines into columns
+        parts = line.split("\t")
+        if len(parts) < 9:
+            continue
+        
+        seqid = parts[0]
+        feature_type = parts[2]
+        start = parts[3]
+        end = parts[4]
+
+        # Keep only the "gene" feature rows
+        if feature_type == "gene" and current_gene_id:
+            rows.append([seqid, feature_type, start, end, current_gene_id])
+
+# ==== Convert to dataframe ====
+df = pd.DataFrame(rows, columns=["SeqID", "Type", "Start", "End", "GeneID"])
+
+# ==== Save result as CSV ====
+df.to_csv(output_file, index=False)
+print(f"Saved gene table to:\n{output_file}")
+
+# ==== Preview ====
+df.head()
+--------------------------------------------------------------
+  I have a FASTA file with about 4.2 million nucleotide sequences, and I have a separate csv file with 295 rows each with two columns showing the start and stop positions along that 4.2 million nucleotide sequences, can you help to write a python script to retrieve those 295 fragment sequences based on the start and stop positions in the CSV file?
+
+  Load your big FASTA file (single sequence of ~4.2 million bp).
+Load a CSV with 295 rows, each row has two columns: Start and Stop.
+Extract each subsequence [Start:Stop] (1-based coordinates).
+Save the 295 subsequences to a new FASTA file.
+
+  Notes:
+
+This assumes 1-based coordinates in your CSV (common in biology).
+
+If your CSV has additional columns (e.g. GeneID), you can include those in the FASTA header.
+
+  Also, I add a column in the CSV file to include the gene name, so the CSV file has 3 columns for 295 rows: gene name, start, stop. please put the gene name in the header for each subsequence in FASTA format, and use the start and stop to retrieve the nucleotide sequences from the 4.2 million nucleotide fasta file.
+
+  Now your CSV has 3 columns:
+
+Gene (gene name)
+
+Start (1-based coordinate)
+
+Stop (1-based coordinate)
+
+We’ll extract the subsequence from the genome FASTA using Start–Stop and make a FASTA record like:
+
+>GENE_NAME_start-stop
+ATGCTAGCTAGCTAGC..
+
+  Do you want me to also wrap sequences at 60 bp per line (like many FASTA files do), or is one long line per sequence fine?
+
+!pip install biopython
+from Bio import SeqIO
+import pandas as pd
+from pathlib import Path
+
+# ==== Input files ====
+fasta_file = r"C:\Users\zhiywang\OneDrive - Agilent Technologies\Desktop\eArray Design ongoing\SureSelect\2025\250904 NIAID Sasi\customer files\Guineaworm\dracunculus_medinensis.PRJEB500.WBPS19.genomic.fa"
+csv_file   = r"C:\Users\zhiywang\OneDrive - Agilent Technologies\Desktop\eArray Design ongoing\SureSelect\2025\250904 NIAID Sasi\processing customer files\250904_295_gene_coordinates.csv"
+
+# ==== Output file ====
+output_file = str(Path(csv_file).with_name("extracted_gene_fragments.fasta"))
+
+# ==== Load FASTA (assuming one sequence in file) ====
+record = next(SeqIO.parse(fasta_file, "fasta"))
+sequence = record.seq  # Bio.Seq.Seq object
+
+# ==== Load CSV ====
+df = pd.read_csv(csv_file)
+
+# Check columns
+required_cols = {"Gene", "Start", "Stop"}
+if not required_cols.issubset(df.columns):
+    raise ValueError(f"CSV must contain columns: {required_cols}")
+
+# ==== Extract subsequences ====
+fragments = []
+for i, row in df.iterrows():
+    gene_name = str(row["Gene"])
+    start = int(row["Start"]) - 1   # convert to 0-based
+    stop  = int(row["Stop"])        # Python slicing end is exclusive
+    subseq = sequence[start:stop]
+
+    # Create FASTA record header
+    header = f"{gene_name}_{row['Start']}-{row['Stop']}"
+    fragments.append(f">{header}\n{subseq}\n")
+
+# ==== Save to FASTA ====
+with open(output_file, "w") as f:
+    f.writelines(fragments)
+
+print(f"✅ Saved {len(fragments)} gene fragments to:\n{output_file}")
+-----------------------------------------------------------------------------
+
+      I have a FASTA file with multiple subsequences in it,  some of the subsequences have fewer than 120 nucleotide sequences.  Can you help me to write a Python script to examine this FASTA file,  for the subsequences with more than 120 nucleotide sequences, keep as it is; but for a subsequence with fewer than 120 nucleotides, replicate the entire nucleotide sequence as many times as needed until the total nucleotide exceeds 180 nucleotides?  Save the updated FASTA file as a different name.
+
+      How it works:
+Sequences ≥120 nt → kept as-is.
+Sequences <120 nt → repeated enough times until total length exceeds 180 nt.
+The output FASTA keeps the original sequence IDs.
+
+Absolutely! I’ll update the code so that:
+
+Your input FASTA is read from your provided path.
+
+The adjusted sequences are saved into your specified output directory with a different file name.
+
+Sequences ≥120 nt are kept as-is, sequences <120 nt are repeated until ≥180 nt.
+
+  from Bio import SeqIO
+from pathlib import Path
+
+# ==== Input and output paths ====
+input_fasta = r"C:\Users\zhiywang\OneDrive - Agilent Technologies\Desktop\eArray Design ongoing\SureSelect\2025\250904 NIAID Sasi\customer files\Guineaworm\dracunculus_medinensis.PRJEB500.WBPS19.genomic.fa"
+output_dir  = r"C:\Users\zhiywang\OneDrive - Agilent Technologies\Desktop\eArray Design ongoing\SureSelect\2025\250904 NIAID Sasi\processing customer files"
+output_fasta = str(Path(output_dir) / "adjusted_sequences.fasta")
+
+# ==== Function to replicate short sequences ====
+def extend_sequence(seq, min_len=180):
+    """
+    If seq is shorter than min_len, replicate it until length > min_len
+    """
+    if len(seq) >= 120:
+        return seq
+    # Repeat the sequence enough times to exceed min_len
+    repeat_times = (min_len // len(seq)) + 1
+    extended_seq = seq * repeat_times
+    # Trim to exact min_len
+    return extended_seq[:max(min_len, len(seq))]
+
+# ==== Process FASTA ====
+adjusted_records = []
+
+for record in SeqIO.parse(input_fasta, "fasta"):
+    seq = str(record.seq)
+    new_seq = extend_sequence(seq, min_len=180)
+    record.seq = type(record.seq)(new_seq)  # keep as Seq object
+    adjusted_records.append(record)
+
+# ==== Save updated FASTA ====
+SeqIO.write(adjusted_records, output_fasta, "fasta")
+print(f"✅ Saved adjusted FASTA to: {output_fasta}")
+--------------------------------------------------------------------------------
+
+  I have a FASTA file with 295 subsequences with the following format: >DME_0000118801_3028167-3028802,  the header is currently with this format: name_start-stop, but I would like to remove the name and change the format to chr1:start-stop, so using chr1: to replace name_, can you help to write a python script to do that? The FASTA file path is here: "C:\Users\zhiywang\OneDrive - Agilent Technologies\Desktop\eArray Design ongoing\SureSelect\2025\250904 NIAID Sasi\sequences for tiling design\250904_295_gene_sequences.fasta", and I would like the output file to be in the same directory.   
+
+from Bio import SeqIO
+from pathlib import Path
+
+# ==== Input and output FASTA files ====
+input_fasta = r"C:\Users\zhiywang\OneDrive - Agilent Technologies\Desktop\eArray Design ongoing\SureSelect\2025\250904 NIAID Sasi\sequences for tiling design\250904_295_gene_sequences.fasta"
+output_fasta = str(Path(input_fasta).with_name("250904_295_gene_sequences_chr1_headers.fasta"))
+
+# ==== Process FASTA and update headers ====
+updated_records = []
+
+for record in SeqIO.parse(input_fasta, "fasta"):
+    # Original header format: NAME_start-stop
+    # Keep only the start-stop part
+    try:
+        start_stop = record.id.split("_", 1)[1]  # split once at the first "_"
+    except IndexError:
+        start_stop = record.id  # fallback if no "_"
+    
+    # New header: chr1:start-stop
+    record.id = f"chr1:{start_stop}"
+    record.description = ""  # remove description to keep header clean
+    updated_records.append(record)
+
+# ==== Save updated FASTA ====
+SeqIO.write(updated_records, output_fasta, "fasta")
+print(f"✅ Updated FASTA saved to: {output_fasta}")
+                    
